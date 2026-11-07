@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Jojo</string>
+    <string name="title_activity_main">Jojo</string>
+    <string name="package_name">com.mohit.jojo</string>
+    <string name="custom_url_scheme">com.mohit.jojo</string>
+    <string name="widget_lights_title">Jojo lights</string>
+    <string name="widget_lights_desc">All on, all off and room switches</string>
+    <string name="widget_talk_desc">Opens Jojo ready to listen</string>
+    <string name="widget_single_desc">One-tap switch for a single device</string>
+    <string name="all_on">All on</string>
+    <string name="all_off">All off</string>
+    <string name="room_bedroom">Bedroom</string>
+    <string name="room_living">Living room</string>
+    <string name="talk_label">Talk to Jojo</string>
+    <string name="talk_desc">Talk to Jojo</string>
+    <string name="tap_toggle">Tap to switch</string>
+    <string name="choose_device">Choose a device</string>
+</resources>

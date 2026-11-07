@@ -1,0 +1,8 @@
+﻿{
+  "appId": "com.mohit.jojo",
+  "appName": "Jojo",
+  "webDir": "www",
+  "android": { "allowMixedContent": true },
+  "server": { "androidScheme": "https" },
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}
