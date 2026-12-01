@@ -104,7 +104,20 @@ final class HubClient {
         if (first != null) throw first;
     }
 
-    void setAllLights(boolean on) throws IOException { setMany(deviceIds(), on); }
+    /** Lights only: the geyser (type "tuya") must never be switched by "All on" / "All off". */
+    private List<String> lightIds() throws IOException {
+        try {
+            JSONArray a = new JSONArray(request("GET", "/devices", null));
+            List<String> ids = new ArrayList<>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject d = a.getJSONObject(i);
+                if (!"tuya".equals(d.optString("type"))) ids.add(d.getString("id"));
+            }
+            return ids;
+        } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+    }
+
+    void setAllLights(boolean on) throws IOException { setMany(lightIds(), on); }
 
     /** Turns a room off if any of its lights is on, otherwise on (same rule as the app). */
     void toggleRoom(String roomId) throws IOException {
