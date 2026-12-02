@@ -1,25 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:padding="12dp" android:background="@drawable/widget_bg">
+    android:orientation="vertical" android:padding="10dp" android:background="@drawable/widget_bg">
     <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="@string/widget_lights_title" android:textColor="@color/widget_text" android:textSize="15sp" android:textStyle="bold"/>
+        android:text="@string/widget_lights_title" android:textColor="@color/widget_text" android:textSize="14sp" android:textStyle="bold"
+        android:singleLine="true" android:ellipsize="end"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:orientation="horizontal" android:layout_marginTop="8dp">
+        android:orientation="horizontal" android:layout_marginTop="6dp">
         <TextView android:id="@+id/btnAllOn" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
             android:layout_marginEnd="4dp" android:background="@drawable/widget_btn" android:gravity="center"
-            android:text="@string/all_on" android:textColor="@color/widget_text" android:textSize="14sp" android:minHeight="44dp"/>
+            android:text="@string/all_on" android:textColor="@color/widget_text" android:textSize="14sp" android:minHeight="40dp"/>
         <TextView android:id="@+id/btnAllOff" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
             android:layout_marginStart="4dp" android:background="@drawable/widget_btn" android:gravity="center"
-            android:text="@string/all_off" android:textColor="@color/widget_text" android:textSize="14sp" android:minHeight="44dp"/>
+            android:text="@string/all_off" android:textColor="@color/widget_text" android:textSize="14sp" android:minHeight="40dp"/>
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:orientation="horizontal" android:layout_marginTop="8dp">
-        <TextView android:id="@+id/btnRoom0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
-            android:layout_marginEnd="4dp" android:background="@drawable/widget_btn" android:gravity="center"
-            android:text="@string/room_bedroom" android:textColor="@color/widget_accent" android:textSize="14sp" android:minHeight="44dp"/>
-        <TextView android:id="@+id/btnRoom1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
-            android:layout_marginStart="4dp" android:background="@drawable/widget_btn" android:gravity="center"
-            android:text="@string/room_living" android:textColor="@color/widget_accent" android:textSize="14sp" android:minHeight="44dp"/>
+        android:orientation="horizontal" android:layout_marginTop="6dp">
+        <TextView android:id="@+id/btnSel0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginEnd="3dp" android:background="@drawable/widget_btn" android:gravity="center" android:maxLines="2"
+            android:textColor="@color/widget_text" android:textSize="12sp" android:minHeight="40dp" android:visibility="gone"/>
+        <TextView android:id="@+id/btnSel1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp" android:background="@drawable/widget_btn" android:gravity="center" android:maxLines="2"
+            android:textColor="@color/widget_text" android:textSize="12sp" android:minHeight="40dp" android:visibility="gone"/>
+        <TextView android:id="@+id/btnSel2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp" android:background="@drawable/widget_btn" android:gravity="center" android:maxLines="2"
+            android:textColor="@color/widget_text" android:textSize="12sp" android:minHeight="40dp" android:visibility="gone"/>
+        <TextView android:id="@+id/btnSel3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="3dp" android:background="@drawable/widget_btn" android:gravity="center" android:maxLines="2"
+            android:textColor="@color/widget_text" android:textSize="12sp" android:minHeight="40dp" android:visibility="gone"/>
     </LinearLayout>
 </LinearLayout>

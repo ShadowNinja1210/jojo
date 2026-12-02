@@ -104,38 +104,45 @@ final class HubClient {
         if (first != null) throw first;
     }
 
-    /** Lights only: the geyser (type "tuya") must never be switched by "All on" / "All off". */
-    private List<String> lightIds() throws IOException {
-        try {
-            JSONArray a = new JSONArray(request("GET", "/devices", null));
-            List<String> ids = new ArrayList<>();
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject d = a.getJSONObject(i);
-                if (!"tuya".equals(d.optString("type"))) ids.add(d.getString("id"));
-            }
-            return ids;
-        } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
-    }
+    /** Switches the given devices on or off. */
+    void setDevices(List<String> ids, boolean on) throws IOException { setMany(ids, on); }
 
-    void setAllLights(boolean on) throws IOException { setMany(lightIds(), on); }
-
-    /** Turns a room off if any of its lights is on, otherwise on (same rule as the app). */
-    void toggleRoom(String roomId) throws IOException {
-        List<String> ids = new ArrayList<>(Devices.room(roomId));
-        ids.retainAll(deviceIds());
-        if (ids.isEmpty()) throw new IOException("No lights found for that room");
-        try {
-            JSONObject st = new JSONObject(request("GET", "/status", null));
-            boolean any = false;
-            for (String id : ids) any |= isOn(st, id);
-            setMany(ids, !any);
-        } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+    /** Turns the devices off if any of them is on, otherwise on (same rule as the app's room switch). */
+    void toggleDevices(List<String> ids) throws IOException {
+        if (ids.isEmpty()) throw new IOException("Nothing selected");
+        JSONObject st = statusJson();
+        boolean any = false;
+        for (String id : ids) any |= isOn(st, id);
+        setMany(ids, !any);
     }
 
     void toggleDevice(String deviceId) throws IOException {
+        act(deviceId, !isOn(statusJson(), deviceId));
+    }
+
+    /** Brightness 10-100 (the hub clamps it); also switches the light on. */
+    void setBrightness(String id, int pct) throws IOException {
         try {
-            JSONObject st = new JSONObject(request("GET", "/status", null));
-            act(deviceId, !isOn(st, deviceId));
-        } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+            request("POST", "/device", new JSONObject().put("device", id).put("action", "brightness").put("value", pct).toString());
+        } catch (JSONException e) { throw new IOException(e.getMessage()); }
+    }
+
+    // ---- reads used by the widgets ----
+    JSONArray devicesJson() throws IOException {
+        try { return new JSONArray(request("GET", "/devices", null)); } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+    }
+
+    JSONObject statusJson() throws IOException {
+        try { return new JSONObject(request("GET", "/status", null)); } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+    }
+
+    /** Schedules saved on the hub (home Wi-Fi only; the hub does not serve them on the away address). */
+    JSONArray schedulesJson() throws IOException {
+        try { return new JSONArray(request("GET", "/schedules", null)); } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
+    }
+
+    /** On/off history of a device that keeps one (the geyser). */
+    JSONObject historyJson(String id) throws IOException {
+        try { return new JSONObject(request("GET", "/history/" + id + "?days=3", null)); } catch (JSONException e) { throw new IOException("Unexpected answer from the hub"); }
     }
 }

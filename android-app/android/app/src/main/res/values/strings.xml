@@ -16,4 +16,7 @@
     <string name="talk_desc">Talk to Jojo</string>
     <string name="tap_toggle">Tap to switch</string>
     <string name="choose_device">Choose a device</string>
+    <string name="choose_lights">Choose rooms or lights (up to 4)</string>
+    <string name="done">Done</string>
+    <string name="widget_status_desc">Status and history of one device: on or off, since when, auto-off and next schedule</string>
 </resources>

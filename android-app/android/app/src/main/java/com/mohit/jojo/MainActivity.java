@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(JojoHaptics.class);
+        registerPlugin(JojoWidgets.class);
         super.onCreate(savedInstanceState);
     }
 }

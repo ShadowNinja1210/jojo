@@ -232,6 +232,8 @@ function rebuildRooms() {
   const other = Object.keys(DEV).filter(id => !known.has(id) && DEV[id].type !== 'tuya'); // the geyser has its own card, not a room
   if (other.length) rooms.push({ id: 'other', name: 'Other', icon: 'lightbulb', devs: other });
   ROOMS = rooms.filter(r => r.devs.length);
+  // the home-screen widgets read the same room list, so they never disagree with the app
+  if (NATIVE) { const j = JSON.stringify(ROOMS.map(r => ({ id: r.id, name: r.name, devs: r.devs }))); if (j !== rebuildRooms.saved) { rebuildRooms.saved = j; Store.set('jojoRooms', j).then(widgetsRefresh); } }
 }
 if (DEMO) {
   Object.assign(DEV, {
@@ -374,9 +376,15 @@ async function refresh() { // redraws only when something changed, so a tap is n
   const sig = () => JSON.stringify([DEV, NET, S.loaded, MEDIA, NETDOWN]), before = sig();
   try { await Hub.sync(); if (NET === 'unreachable' && !NATIVE) setNet('home'); }
   catch (e) { hubError(e); if (!e.status || e.status >= 500) { if (!NATIVE) setNet('unreachable'); } }
-  if (sig() !== before || S.retrying) { S.owner = NET === 'home'; renderMain(); patchSheet(); }
+  if (sig() !== before || S.retrying) { S.owner = NET === 'home'; renderMain(); patchSheet(); widgetsRefresh(); }
 }
 const redraw = () => { renderMain(); patchSheet(); };
+// tell the Android home-screen widgets to redraw (one call at most every 2 s)
+let widgetsT = 0;
+function widgetsRefresh() {
+  if (!NATIVE || Date.now() - widgetsT < 2000) return; widgetsT = Date.now();
+  try { const P = Capacitor.Plugins.JojoWidgets; if (P) P.refresh().catch(() => {}); } catch (e) {}
+}
 function devOn(id, on)   { const d = DEV[id]; d.on = on; send(id, on ? 'on' : 'off'); }
 function devBri(id, v)   { const d = DEV[id]; d.b = v; d.on = true; send(id, 'brightness', v, 150); }
 function devTemp(id, k)  { const d = DEV[id]; d.k = k; d.col = false; d.on = true; send(id, 'temp', k, 150); }

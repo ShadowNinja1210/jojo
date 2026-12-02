@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:gravity="center" android:padding="12dp" android:background="@drawable/widget_bg">
-    <ImageView android:layout_width="32dp" android:layout_height="32dp" android:src="@drawable/ic_w_bulb" android:importantForAccessibility="no"/>
-    <TextView android:id="@+id/name" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp"
+    android:orientation="vertical" android:gravity="center" android:padding="10dp" android:background="@drawable/widget_bg">
+    <ImageView android:id="@+id/icon" android:layout_width="30dp" android:layout_height="30dp" android:src="@drawable/ic_w_bulb" android:importantForAccessibility="no"/>
+    <TextView android:id="@+id/name" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp"
         android:maxLines="2" android:gravity="center" android:textColor="@color/widget_text" android:textSize="14sp" android:textStyle="bold"/>
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+    <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:text="@string/tap_toggle" android:textColor="@color/widget_muted" android:textSize="12sp"/>
+    <LinearLayout android:id="@+id/presets" android:layout_width="match_parent" android:layout_height="40dp"
+        android:orientation="horizontal" android:layout_marginTop="8dp" android:visibility="gone">
+        <TextView android:id="@+id/bri25" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginEnd="3dp" android:background="@drawable/widget_btn" android:gravity="center"
+            android:text="25%" android:textColor="@color/widget_text" android:textSize="13sp"/>
+        <TextView android:id="@+id/bri50" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp" android:background="@drawable/widget_btn" android:gravity="center"
+            android:text="50%" android:textColor="@color/widget_text" android:textSize="13sp"/>
+        <TextView android:id="@+id/bri100" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:layout_marginStart="3dp" android:background="@drawable/widget_btn" android:gravity="center"
+            android:text="100%" android:textColor="@color/widget_text" android:textSize="13sp"/>
+    </LinearLayout>
 </LinearLayout>
