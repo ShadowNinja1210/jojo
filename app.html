@@ -219,6 +219,8 @@ const Store = {
 const DEMO = Q.has('demo'); // ?demo=1 shows sample data for every screen, including the ones the hub cannot serve yet
 // id -> { name, actions, colour, ok, on, b (10-100), k (2200-6500), col, hue, sat }. Filled from the hub's /devices and /status.
 const DEV = {};
+let GH = null; // the geyser's history from the hub
+let HSCENES = [], LAYOUT = null; // scenes from the hub; this person's own room layout (null = the built-in default)
 // Rooms are an app-side grouping (the hub has no rooms yet). Devices not listed land in "Other".
 const ROOM_DEFS = [
   { id: 'bedroom', name: 'Bedroom',     icon: 'bed',        devs: ['bedroom_light'] },
@@ -227,8 +229,9 @@ const ROOM_DEFS = [
 ];
 let ROOMS = [];
 function rebuildRooms() {
-  const known = new Set(ROOM_DEFS.flatMap(r => r.devs));
-  const rooms = ROOM_DEFS.map(r => ({ ...r, devs: r.devs.filter(id => DEV[id]) }));
+  const defs = LAYOUT || ROOM_DEFS;
+  const known = new Set(defs.flatMap(r => r.devs));
+  const rooms = defs.map(r => ({ ...r, devs: r.devs.filter(id => DEV[id]) }));
   const other = Object.keys(DEV).filter(id => !known.has(id) && DEV[id].type !== 'tuya'); // the geyser has its own card, not a room
   if (other.length) rooms.push({ id: 'other', name: 'Other', icon: 'lightbulb', devs: other });
   ROOMS = rooms.filter(r => r.devs.length);
@@ -255,6 +258,7 @@ S.sched = [
   { name: 'Morning light bedroom', time: '04:00', days: [0, 1, 1, 1, 1, 1, 1], on: true, acts: [{ dev: 'bedroom_light', on: true }] },
   { name: 'Turn on living room', time: '18:00', days: EVERY.slice(), on: false, acts: [{ dev: 'living_room_light', on: true }, { dev: 'center_bulb', on: true }] }
 ];
+if (!DEMO) S.sched = []; // the real list comes from the hub
 // Access: every device a profile can be given. lvl: 'c' can control, 'v' view only
 const accessList = () => [...Object.keys(DEV).map(id => [id, DEV[id].type === 'tuya' ? 'fire' : 'lightbulb']), ['plug', 'plug'], ['ext', 'plugs']];
 S.profiles = [
@@ -294,6 +298,8 @@ const Hub = {
     if (!S.appEdit) { try { const v = await Store.get('jojoApps'); LAPPS = v ? JSON.parse(v) : null; } catch (e) {} }
     if (!S.appEdit && (!this._tm || Date.now() - this._tm > 300000)) { this._tm = Date.now(); ME = await fetch(this.url('/me'), { headers: this.token ? { 'x-hub-token': this.token } : {} }).then(r => r.ok ? r.json() : null).catch(() => null); if (!ME) this._tm = Date.now() - 270000; }
     MEDIA = await this.req('/media').catch(() => null);
+    if (!DEMO && !away && !S.edit) { const sc = await this.req('/schedules').catch(() => null); if (sc) S.sched = sc; }
+    if (!DEMO) { const sn = await this.req('/scenes').catch(() => null); if (sn) HSCENES = sn; await this.loadLayout(); }
     const ids = new Set(list.map(d => d.id));
     for (const d of list) {
       const cur = DEV[d.id] || (DEV[d.id] = { on: false, b: 100, k: 2700, hue: 0, sat: 1, col: false, ok: true });
@@ -302,6 +308,15 @@ const Hub = {
     }
     for (const id of Object.keys(DEV)) if (!ids.has(id)) delete DEV[id];
     rebuildRooms(); S.loaded = true;
+  },
+  async loadLayout() { // this person's room layout: from the hub when a token names them, else from this phone
+    if (S.lay) return;
+    if (this._tl && Date.now() - this._tl < 60000) return;
+    this._tl = Date.now();
+    let rooms = null, id = null;
+    try { const r = await fetch(this.url('/layout'), { headers: this.token ? { 'x-hub-token': this.token } : {} }); if (r.ok) { const j = await r.json(); id = j.id; rooms = j.rooms; } } catch (e) { this._tl = 0; return; }
+    if (!id) { try { const v = await Store.get('jojoLayout'); rooms = v ? JSON.parse(v) : null; } catch (e) { rooms = null; } }
+    LAYOUT = rooms && rooms.length ? rooms : null;
   },
   async detect() { // the app has no fixed origin, so work out where the phone is
     if (!NATIVE || Q.get('net')) return;
@@ -334,7 +349,9 @@ const roomInfo = r => {
   const on = r.devs.filter(id => live(DEV[id]));
   const b = on.length ? Math.max(...on.map(id => DEV[id].b)) : 0;
   const lead = DEV[on[0] || r.devs[0]];
-  return { on: on.length > 0, n: on.length, b, c: devCol(lead), text: on.length ? `On, ${b}%` : 'Off' };
+  const down = r.devs.filter(id => DEV[id].ok === false).length, all = r.devs.length > 0 && down === r.devs.length; // a light switched off at the wall does not answer
+  const text = all ? (S.retrying ? 'Checking' : 'Offline') : on.length ? `On, ${b}%${down ? `, ${down} offline` : ''}` : down ? `Off, ${down} offline` : 'Off';
+  return { on: on.length > 0, n: on.length, b, c: devCol(lead), text, down, all };
 };
 // WiZ reports colour as r, g, b (0-255). The wheel works in hue and saturation at full value; brightness is the separate dimming control.
 function rgbToHs(r, g, b) {
@@ -348,7 +365,7 @@ function hsToRgb(hue, sat) {
 }
 function applyStatus(d, s) {
   if (!s || !s.reachable) { d.ok = false; return; }
-  d.ok = true; d.on = !!s.state; d.offMin = s.off_in != null ? Math.ceil(s.off_in / 60) : null;
+  d.ok = true; d.on = !!s.state; d.offMin = s.off_in != null ? Math.ceil(s.off_in / 60) : null; d.w = s.w != null ? Math.round(s.w / 10) * 10 : null;
   if (s.dimming != null) d.b = clamp(s.dimming, 10, 100);
   if (s.r || s.g || s.b) { Object.assign(d, rgbToHs(s.r || 0, s.g || 0, s.b || 0), { col: true }); }
   else { d.col = false; if (s.temp) d.k = clamp(s.temp, 2200, 6500); }
@@ -371,10 +388,25 @@ function refreshSoon() { clearTimeout(refreshT); refreshT = setTimeout(refresh, 
 function hubError(e) {
   if (e && (e.status === 401 || e.status === 429)) { Hub.setToken(''); if (!NATIVE) { S.screen = 'first'; S.tokErr = 'The hub did not accept this token.'; } renderMain(); }
 }
+function schedSave(s) {
+  if (DEMO) return;
+  const b = { id: s.id, name: s.name, time: s.time, days: s.days, on: s.on, acts: s.acts.map(a => ({ dev: a.dev, on: a.on, ...(a.min ? { min: a.min } : {}) })), ...(s.scene ? { scene: s.scene } : {}) }; // a schedule that runs a scene keeps it when toggled or edited
+  Hub.req('/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(refreshSoon)
+    .catch(e => { toast('Could not save the schedule: ' + (e.status ? 'the hub answered ' + e.status : 'no answer from the hub')); hubError(e); });
+}
+function schedDel(s) {
+  if (DEMO || !s || !s.id) return;
+  Hub.req('/schedule/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: s.id }) }).then(refreshSoon).catch(() => toast('Could not delete the schedule on the hub'));
+}
+async function loadGeyser() {
+  const id = Object.keys(DEV).find(k => DEV[k].type === 'tuya'); if (!id || DEMO) return;
+  try { const g = await Hub.req('/history/' + id + '?days=7'); delete g.t; if (g.now && g.now.off_in != null) g.now.off_in = Math.ceil(g.now.off_in / 60); GH = g; }
+  catch (e) { if (!GH) GH = { error: true }; }
+}
 async function refresh() { // redraws only when something changed, so a tap is never interrupted by a poll
   if (DEMO || drag || adj || (S.volDrag && Date.now() - S.volDrag < 2500)) return;
-  const sig = () => JSON.stringify([DEV, NET, S.loaded, MEDIA, NETDOWN]), before = sig();
-  try { await Hub.sync(); if (NET === 'unreachable' && !NATIVE) setNet('home'); }
+  const sig = () => JSON.stringify([DEV, NET, S.loaded, MEDIA, NETDOWN, S.sched, GH, HSCENES, LAYOUT]), before = sig();
+  try { await Hub.sync(); if (S.screen === 'geyser' || (S.screen === 'energy' && !DEMO)) await loadGeyser(); if (NET === 'unreachable' && !NATIVE) setNet('home'); }
   catch (e) { hubError(e); if (!e.status || e.status >= 500) { if (!NATIVE) setNet('unreachable'); } }
   if (sig() !== before || S.retrying) { S.owner = NET === 'home'; renderMain(); patchSheet(); widgetsRefresh(); }
 }
@@ -624,11 +656,11 @@ function remoteHtml() {
 function geyserSec() {
   const id = Object.keys(DEV).find(k => DEV[k].type === 'tuya'); if (!id) return '';
   const d = DEV[id], nr = d.ok === false, on = d.on && !nr;
-  const st = nr ? (S.retrying ? 'Checking' : 'Not responding') : d.on ? (d.offMin != null ? `On, switches off in ${d.offMin} min` : 'On') : 'Off';
+  const st = nr ? (S.retrying ? 'Checking' : 'Offline') : d.on ? ('On' + (d.w ? `, ${d.w}${NB}W` : '') + (d.offMin != null ? `, switches off in ${d.offMin} min` : '')) : 'Off';
   return `<section class="stack g8"><h2 class="h2">${esc(d.name)}</h2>
   <div class="card stack g12" style="padding:16px"><div style="display:flex;align-items:center;gap:12px">
-    <span class="circ" style="background:${on ? 'var(--ac)' : 'var(--c2)'};color:${on ? 'var(--on)' : 'var(--mt)'}">${ic('fire')}</span>
-    <span class="stack" style="flex:1;min-width:0;gap:2px"><span class="ell" style="font-weight:500">${esc(d.name)}</span><span class="cap">${st}</span></span>
+    <button class="press" data-act="go" data-id="geyser" aria-label="${esc(d.name + ', ' + st + '. Open history')}" style="flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:transparent;padding:0;color:inherit;font:inherit;text-align:left"><span class="circ" style="background:${on ? 'var(--ac)' : 'var(--c2)'};color:${on ? 'var(--on)' : 'var(--mt)'}">${ic('fire')}</span>
+    <span class="stack" style="flex:1;min-width:0;gap:2px"><span class="ell" style="font-weight:500">${esc(d.name)}</span><span class="cap">${st}</span></span>${ic('caret-right', 'color:var(--mt);font-size:18px')}</button>
     ${nr ? '' : tg(d.on, d.name, 'geyserToggle', id, false)}</div>
   ${nr ? '' : `<div style="display:flex;flex-wrap:wrap;gap:8px">${[[15, '15 min'], [30, '30 min'], [60, '1 hour']].map(([m, l]) => `<button class="chip press" data-act="geyserFor" data-id="${m}">${ic('timer')}${l}</button>`).join('')}</div>`}</div></section>`;
 }
@@ -644,14 +676,15 @@ function homeHtml() {
     <button class="qbtn press" data-act="allOn"${!ROOMS.length ? ' disabled' : ''}>${ic('lightbulb')}<span>All on</span></button>
     <button class="qbtn press" data-act="allOff"${!ROOMS.length ? ' disabled' : ''}>${ic('power')}<span>All off</span></button>
   </div>
+  ${scenesSec()}
   ${geyserSec()}
-  <section class="stack g8"><h2 class="h2">Rooms</h2>${!S.loaded && !DEMO ? `<div class="rooms" aria-busy="true"><span class="sr">Loading rooms</span>${[1, 2].map(() => `<div class="card" style="min-height:136px;padding:16px;display:flex;flex-direction:column;gap:8px"><span class="circ"></span><span style="margin-top:auto;width:70%;height:16px;border-radius:8px;background:var(--c2)"></span><span style="width:40%;height:12px;border-radius:8px;background:var(--c2)"></span></div>`).join('')}</div>` : !ROOMS.length ? `<div class="card stack g8" style="padding:24px 16px"><span class="hd">No lights found</span><span class="cap">The hub did not list any devices.</span></div>` : ''}<div class="rooms">${ROOMS.map(r => {
+  <section class="stack g8"><div style="display:flex;align-items:center;justify-content:space-between"><h2 class="h2">Rooms</h2><button class="press" data-act="roomsEdit" style="min-height:44px;padding:0 4px;border:0;background:transparent;color:var(--ac);font-size:17px">Edit</button></div>${!S.loaded && !DEMO ? `<div class="rooms" aria-busy="true"><span class="sr">Loading rooms</span>${[1, 2].map(() => `<div class="card" style="min-height:136px;padding:16px;display:flex;flex-direction:column;gap:8px"><span class="circ"></span><span style="margin-top:auto;width:70%;height:16px;border-radius:8px;background:var(--c2)"></span><span style="width:40%;height:12px;border-radius:8px;background:var(--c2)"></span></div>`).join('')}</div>` : !ROOMS.length ? `<div class="card stack g8" style="padding:24px 16px"><span class="hd">No lights found</span><span class="cap">The hub did not list any devices.</span></div>` : ''}<div class="rooms">${ROOMS.map(r => {
     const i = roomInfo(r);
     return `<div class="rel" style="min-width:0"><button class="room card-press" data-act="openRoom" data-adj="room" data-id="${r.id}" aria-label="${esc(r.name + ', ' + i.text)}">
       <span class="circ" style="background:${i.on ? i.c : 'var(--c2)'};color:${i.on ? '#1d1d1f' : 'var(--mt)'}">${ic(r.icon)}</span>
-      <span class="nm"><span class="hd clamp2" style="line-height:1.4;padding-bottom:2px">${esc(r.name)}</span><span class="cap">${i.text}</span></span>
+      <span class="nm"><span class="hd clamp2" style="line-height:1.4;padding-bottom:2px">${esc(r.name)}</span><span class="cap" style="display:flex;align-items:center;gap:4px">${i.all ? ic('cloud-slash', 'font-size:16px;flex:none') : ''}<span>${i.text}</span></span></span>
       <span class="bar4" aria-hidden="true"><span style="width:${i.on ? i.b : 0}%"></span></span></button>
-      <div class="tgpos">${tg(i.on, r.name + ' lights', 'roomToggle', r.id, false)}</div></div>`;
+      <div class="tgpos">${i.all ? '' : tg(i.on, r.name + ' lights', 'roomToggle', r.id, false)}</div></div>`;
   }).join('')}</div></section>
   ${mediaSec()}
   ${!DEMO ? '' : `<section class="stack g8"><h2 class="h2">Power</h2>
@@ -675,10 +708,10 @@ function roomHtml() {
   let body = '';
   if (S.tab === 'devices') {
     body = `<div class="list">${devs.map(([id, d]) => {
-      const nr = d.ok === false, st = nr ? (S.retrying ? 'Checking' : 'Not responding') : d.on ? `On, ${d.b}%` : 'Off';
+      const nr = d.ok === false, st = nr ? (S.retrying ? 'Checking' : 'Offline') : d.on ? `On, ${d.b}%` : 'Off';
       return `<div class="rel"><button class="drow" data-act="openSheet"${nr ? '' : ' data-adj="dev"'} data-id="${id}" aria-label="${esc(`${d.name}, ${st}${nr ? '' : '. Open settings'}`)}"${nr ? ' disabled' : ''}>
         <span class="circ" style="background:${d.on && !nr ? devCol(d) : 'var(--c2)'};color:${d.on && !nr ? '#1d1d1f' : 'var(--mt)'}">${ic('lightbulb')}</span>
-        <span class="stack" style="flex:1;min-width:0;gap:2px"><span class="ell" style="font-weight:500">${esc(d.name)}</span><span class="cap" style="display:flex;align-items:center;gap:4px">${nr ? ic('warning-circle', 'font-size:16px;color:var(--tx)') : ''}<span>${st}</span></span>
+        <span class="stack" style="flex:1;min-width:0;gap:2px"><span class="ell" style="font-weight:500">${esc(d.name)}</span><span class="cap" style="display:flex;align-items:center;gap:4px">${nr ? ic('cloud-slash', 'font-size:16px;flex:none') : ''}<span>${st}</span></span>
         <span class="bar6" aria-hidden="true"><span style="width:${d.on && !nr ? d.b : 0}%"></span></span></span></button>
         <div class="tgside" style="position:absolute;top:50%;right:8px;transform:translateY(-50%)">${nr ? `<button class="btn press" data-act="retryDev" data-id="${id}" aria-label="Try ${esc(d.name)} again" style="color:var(--ac);font-size:15px;padding:0 12px">Retry</button>` : tg(d.on, d.name, 'devToggle', id, false)}</div></div>`;
     }).join('')}</div>`;
@@ -692,11 +725,49 @@ function roomHtml() {
   }
   return `<div class="stack g16">
   <button class="back press" data-act="go" data-id="home">${ic('caret-left')}Home</button>
-  <header style="display:flex;align-items:flex-start;gap:12px"><div class="stack g4" style="flex:1;min-width:0"><h1 class="h1" style="overflow-wrap:anywhere">${esc(r.name)}</h1><p class="cap" style="font-size:14px">${i.on ? `On, ${i.n} of ${r.devs.length} lights on` : 'Off, all lights off'}</p></div>${tg(i.on, `All ${r.name} lights`, 'roomToggle', r.id, false)}</header>
+  <header style="display:flex;align-items:flex-start;gap:12px"><div class="stack g4" style="flex:1;min-width:0"><h1 class="h1" style="overflow-wrap:anywhere">${esc(r.name)}</h1><p class="cap" style="font-size:14px">${i.all ? 'Offline. Check it is switched on at the wall.' : i.on ? `On, ${i.n} of ${r.devs.length} lights on` : 'Off, all lights off'}</p></div>${i.all ? '' : tg(i.on, `All ${r.name} lights`, 'roomToggle', r.id, false)}</header>
   <div class="seg" role="tablist" aria-label="Room views">${tabs.map(([id, l]) => `<button role="tab" aria-selected="${S.tab === id}" data-act="tab" data-id="${id}">${l}</button>`).join('')}</div>
   ${body}</div>`;
 }
 
+const fmtT = ts => { const d = new Date(ts * 1000); return t12(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')); };
+const fmtD = ts => { const d = new Date(ts * 1000), n = new Date(), k = x => x.getFullYear() + '-' + x.getMonth() + '-' + x.getDate(); return k(d) === k(n) ? 'Today' : k(d) === k(new Date(n - 864e5)) ? 'Yesterday' : DAYS[d.getDay()] + ' ' + d.getDate(); };
+const durTxt = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '') : m + ' min';
+const BY = { app: 'Jojo app or voice', schedule: 'Schedule', timer: 'Safety timer', external: 'Tuya app, button or device timer', found: 'Found on' };
+const kwhTxt = wh => (wh / 1000).toFixed(2);
+function geyserHtml() {
+  const id = Object.keys(DEV).find(k => DEV[k].type === 'tuya'), d = id && DEV[id];
+  const back = `<button class="back press" data-act="go" data-id="home">${ic('caret-left')}Home</button>`;
+  if (!d) return `<div class="stack g16">${back}<h1 class="h1">Geyser</h1><p class="cap">No geyser is set up on the hub.</p></div>`;
+  const g = GH, nr = d.ok === false;
+  const head = `<header class="stack g4"><h1 class="h1">${esc(d.name)}</h1><p class="cap">${nr ? 'Offline' : d.on ? 'On' + (d.offMin != null ? `, switches off in ${d.offMin} min` : '') : 'Off'}</p></header>`;
+  if (!g) return `<div class="stack g16">${back}${head}<p class="cap" role="status">Loading history</p></div>`;
+  if (g.error || !g.days) return `<div class="stack g16">${back}${head}<div class="card stack g8" style="padding:16px"><span class="hd">History is not available</span><span class="cap">The hub could not read the geyser history. Try again in a moment.</span></div></div>`;
+  const now = Date.now() / 1000, today = g.days[g.days.length - 1], nw = g.now || {};
+  const tile = (l, v, u) => `<div class="card stack g4" style="padding:16px"><span class="cap">${l}</span><span style="font-size:24px;font-weight:600;letter-spacing:-.4px;line-height:1.2">${v}<span class="cap">${u ? NB + u : ''}</span></span></div>`;
+  const tiles = g.metered ? [tile('Power', nw.w != null ? Math.round(nw.w) : '–', 'W'), tile('Voltage', nw.v != null ? Math.round(nw.v) : '–', 'V'), tile('Current', nw.a != null ? nw.a.toFixed(1) : '–', 'A'), tile('Today', kwhTxt(today.wh), 'kWh')] : [tile('Today', kwhTxt(today.wh), 'kWh'), tile('On today', durTxt(today.min), '')];
+  // 7-day energy bars
+  const vals = g.days.map(x => x.wh / 1000), mx = Math.max(...vals, .5), n = vals.length, bw = 300 / n;
+  const bars = vals.map((v, i) => { const h = Math.round(v / mx * 78), x = i * bw + bw / 2 - 12, lab = DAYS[new Date(g.days[i].d.replace(/-/g, '/')).getDay()][0];
+    return `<rect x="${x}" y="${100 - h}" width="24" height="${h}" rx="5" style="fill:var(--ac)"/>${v > 0 ? `<text x="${x + 12}" y="${96 - h}" text-anchor="middle" style="fill:var(--mt);font-size:10px">${v.toFixed(1)}</text>` : ''}<text x="${x + 12}" y="118" text-anchor="middle" style="fill:var(--mt);font-size:11px">${lab}</text>`; }).join('');
+  const chart = `<svg viewBox="0 0 300 124" width="100%" role="img" aria-label="${esc('Energy per day, kilowatt hours: ' + g.days.map((x, i) => DAYS[new Date(x.d.replace(/-/g, '/')).getDay()] + ' ' + vals[i].toFixed(2)).join(', '))}"><line x1="0" y1="100.5" x2="300" y2="100.5" style="stroke:var(--ln)"/>${bars}</svg>`;
+  // on-time strips, newest day first
+  const rows = g.days.map((x, i) => { const [yy, mm, dd] = x.d.split('-').map(Number), d0 = new Date(yy, mm - 1, dd).getTime() / 1000, d1 = d0 + 86400;
+    const segs = g.sessions.map(s => { const a = Math.max(s.s, d0), b = Math.min(s.e == null ? now : s.e, d1); return b > a ? `<span style="position:absolute;top:0;bottom:0;left:${((a - d0) / 864).toFixed(2)}%;width:${Math.max(.8, (b - a) / 864).toFixed(2)}%;border-radius:7px;background:var(--ac)"></span>` : ''; }).join('');
+    return `<div class="stack" style="gap:4px"><div style="display:flex;justify-content:space-between"><span style="font-size:14px;font-weight:500">${fmtD(d0 + 3600)}</span><span class="cap">${x.min ? durTxt(x.min) : 'Not used'}</span></div><div style="position:relative;height:14px;border-radius:7px;background:var(--c2)" role="img" aria-label="${esc(fmtD(d0 + 3600) + ', on for ' + (x.min ? durTxt(x.min) : 'no time'))}">${segs}</div></div>`; }).reverse().join('');
+  const ev = g.events.slice(0, 10).map(e => `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;padding:8px 16px"><span class="stack" style="gap:2px;min-width:0"><span style="font-weight:500">${e.ev === 'on' ? 'Turned on' : 'Turned off'}</span><span class="cap">${esc(BY[e.by] || '')}</span></span><span class="cap" style="text-align:right;flex:none">${fmtD(e.t)}, ${fmtT(e.t)}</span></div>`).join('');
+  const nSch = S.sched.filter(s => s.acts.some(a => a.dev === id)).length;
+  return `<div class="stack g24">${back}${head}
+  <div class="rooms">${tiles.join('')}</div>
+  <section class="stack g8"><h2 class="h2">Energy</h2><div class="card stack g12" style="padding:16px">
+    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px"><span class="cap">Last ${g.days.length} days</span><span style="font-size:22px;font-weight:600">${kwhTxt(g.total_wh)}<span class="cap">${NB}kWh</span></span></div>${chart}
+    <p class="cap">${g.metered ? 'Measured by the geyser switch.' : `Estimated from the time it was on, at ${g.rated_w}${NB}W. This switch does not report power.`}</p></div></section>
+  <section class="stack g8"><h2 class="h2">When it was on</h2><div class="card stack g12" style="padding:16px">
+    <div style="display:flex;justify-content:space-between" class="cap" aria-hidden="true"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div>${rows}</div></section>
+  <section class="stack g8"><h2 class="h2">Recent activity</h2>${ev ? `<div class="list">${ev}</div>` : `<div class="card" style="padding:16px"><span class="cap">Nothing recorded yet.</span></div>`}</section>
+  <section class="stack g8"><h2 class="h2">Schedules</h2><button class="card card-press" data-act="go" data-id="auto" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;border:0;text-align:left;width:100%"><span class="stack" style="gap:2px"><span style="font-weight:500">${nSch ? nSch + (nSch === 1 ? ' schedule uses' : ' schedules use') + ' the geyser' : 'No schedules for the geyser yet'}</span><span class="cap">Open Automation to add a daily heat-up</span></span>${ic('caret-right', 'color:var(--mt);font-size:18px')}</button></section>
+  </div>`;
+}
 function energyHtml() {
   const tiles = [['Current', '0', NB + 'mA'], ['Power', '0', NB + 'W'], ['Voltage', '242.1', NB + 'V'], ['Total', '422.44', NB + 'kWh']];
   return `<div class="stack g24">
@@ -733,15 +804,15 @@ const daysSum = d => {
 };
 const t12 = t => { const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}${NB}${h < 12 ? 'AM' : 'PM'}`; };
 const actText = a => `${a.on ? 'Turn on' : 'Turn off'}`;
-const roomOf = acts => [...new Set(acts.map(a => ROOMS.find(r => r.devs.includes(a.dev))?.name))].filter(Boolean).join(', ') || 'No devices';
+const roomOf = (acts, scene) => scene && !acts.length ? 'Scene: ' + ((HSCENES.find(x => x.id === scene) || {}).name || scene) : [...new Set(acts.map(a => ROOMS.find(r => r.devs.includes(a.dev))?.name || (DEV[a.dev] && DEV[a.dev].type === 'tuya' ? DEV[a.dev].name : '')))].filter(Boolean).join(', ') || 'No devices';
 
 function autoHtml() {
   return `<div class="stack g16">
   <header class="stack g4" style="padding-top:8px"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h1 class="h1">Automation</h1><button class="press" data-act="newSched" aria-label="New schedule" style="width:44px;height:44px;border:0;border-radius:8px;background:transparent;color:var(--ac);font-size:26px">${ic('plus')}</button></div>
   <p class="cap">Schedules run on the home hub, even when phones are off.${away ? ' Editing works on home Wi-Fi.' : ''}</p></header>
-  ${S.sched.length ? S.sched.map((s, i) => { const sum = daysSum(s.days); return `<div class="rel"><button class="card card-press" data-act="editSched" data-id="${i}" aria-label="${esc(`${s.name}, ${t12(s.time)}, ${roomOf(s.acts)}, ${sum}. ${s.on ? 'Active' : 'Paused'}. Edit schedule`)}" style="width:100%;display:flex;flex-direction:column;gap:12px;padding:16px;border:0;text-align:left;transition:transform .2s">
+  ${S.sched.length ? S.sched.map((s, i) => { const sum = daysSum(s.days); return `<div class="rel"><button class="card card-press" data-act="editSched" data-id="${i}" aria-label="${esc(`${s.name}, ${t12(s.time)}, ${roomOf(s.acts, s.scene)}, ${sum}. ${s.on ? 'Active' : 'Paused'}. Edit schedule`)}" style="width:100%;display:flex;flex-direction:column;gap:12px;padding:16px;border:0;text-align:left;transition:transform .2s">
     <span class="stack" style="gap:2px;padding-right:64px;min-width:0"><span class="hd clamp2" style="line-height:1.25">${esc(s.name)}</span><span class="cap">${s.on ? 'Active, ' + sum.toLowerCase() : 'Paused'}</span></span>
-    <span style="display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px"><span class="num" style="color:${s.on ? 'var(--tx)' : 'var(--mt)'}">${t12(s.time)}</span><span style="display:inline-flex;align-items:center;min-height:28px;padding:0 12px;border-radius:999px;background:var(--c2);font-size:14px">${actText(s.acts[0] || { on: true })}${s.acts.length > 1 ? ` +${s.acts.length - 1}` : ''}</span><span class="cap" style="display:inline-flex;align-items:center;gap:4px">${ic('lightbulb', 'font-size:16px')}${esc(roomOf(s.acts))}</span></span>
+    <span style="display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px"><span class="num" style="color:${s.on ? 'var(--tx)' : 'var(--mt)'}">${t12(s.time)}</span><span style="display:inline-flex;align-items:center;min-height:28px;padding:0 12px;border-radius:999px;background:var(--c2);font-size:14px">${s.scene && !s.acts.length ? 'Run scene' : actText(s.acts[0] || { on: true })}${s.acts.length > 1 ? ` +${s.acts.length - 1}` : ''}</span><span class="cap" style="display:inline-flex;align-items:center;gap:4px">${ic('lightbulb', 'font-size:16px')}${esc(roomOf(s.acts, s.scene))}</span></span>
     <span style="display:flex;flex-wrap:wrap;gap:4px">${s.days.map((x, j) => `<span style="min-width:40px;height:28px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid ${x ? 'var(--c2)' : 'var(--ln)'};background:${x ? 'var(--c2)' : 'transparent'};color:${x ? 'var(--tx)' : 'var(--mt)'};font-size:14px;font-weight:${x ? 600 : 400}">${DAYS[j]}</span>`).join('')}</span></button>
     <div style="position:absolute;top:12px;right:4px">${tg(s.on, s.name, 'schedToggle', i, away)}</div></div>`; }).join('') : `<div class="card stack g8" style="padding:24px 16px"><span class="hd">No schedules yet</span><span class="cap">Tap + to make one.</span></div>`}</div>`;
 }
@@ -753,7 +824,7 @@ function editorHtml() {
   <div class="stack g8"><span class="cap">Time</span><div class="card stack g8" style="padding:16px"><span class="hd" style="letter-spacing:0">Fixed time</span><input type="time" id="schTime" value="${s.time}" aria-label="Time" class="field" style="align-self:flex-start;width:auto;min-height:52px;font-size:28px;font-weight:600;letter-spacing:-.5px"><span class="cap">Runs at ${t12(s.time)}, ${daysSum(s.days).toLowerCase()}.</span></div></div>
   <div class="stack g8" role="group" aria-label="Repeat"><span class="cap">Repeat</span><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px">${s.days.map((x, j) => `<button class="press" data-act="edDay" data-id="${j}" aria-pressed="${!!x}" aria-label="${FULL[j]}" style="width:44px;height:44px;padding:0;border:0;border-radius:999px;background:${x ? 'var(--ac)' : 'var(--c2)'};color:${x ? 'var(--on)' : 'var(--tx)'};font-size:15px;font-weight:600;transition:transform .2s,background-color .2s">${DAYS[j][0]}</button>`).join('')}</div><span class="cap">${daysSum(s.days)}</span></div>
   <div class="stack g8"><span class="cap">Actions</span><div class="list">${s.acts.map((a, j) => `<div style="display:flex;align-items:center;gap:12px;min-height:64px;padding:8px 8px 8px 16px"><span class="circ" style="width:36px;height:36px;font-size:20px">${ic(DEV[a.dev] && DEV[a.dev].type === 'tuya' ? 'fire' : 'lightbulb')}</span><button data-act="edAct" data-id="${j}" aria-label="${esc(DEV[a.dev].name + ', ' + actText(a) + '. Change')}" style="flex:1;min-width:0;border:0;background:transparent;text-align:left;display:flex;flex-direction:column;min-height:44px;justify-content:center"><span class="ell">${esc(DEV[a.dev].name)}</span><span class="cap">${actText(a)}. Tap to change</span></button><button class="press" data-act="edRm" data-id="${j}" aria-label="Remove ${esc(DEV[a.dev].name)}" style="width:44px;height:44px;border:0;border-radius:8px;background:transparent;color:var(--dg);font-size:24px">${ic('minus-circle')}</button></div>`).join('')}
-    ${free.length ? `<button data-act="edAdd" style="display:flex;align-items:center;gap:12px;min-height:56px;padding:0 16px;border:0;color:var(--ac);font-size:17px;text-align:left">${ic('plus-circle', 'font-size:24px')}Add ${esc(DEV[free[0]].name)}</button>` : ''}</div></div>
+    ${free.map(fid => `<button data-act="edAdd" data-id="${fid}" style="display:flex;align-items:center;gap:12px;min-height:56px;padding:0 16px;border:0;color:var(--ac);font-size:17px;text-align:left">${ic('plus-circle', 'font-size:24px')}Add ${esc(DEV[fid].name)}</button>`).join('')}</div></div>
   ${S.edit.i >= 0 ? `<button class="btn press" data-act="delSched" style="min-height:48px;background:var(--cd);color:var(--dg);font-weight:400">Delete schedule</button>` : ''}</div>`;
 }
 
@@ -799,10 +870,10 @@ function renderMain() {
   if ((remT || remI) && S.screen === 'remote') return; // don't rebuild the buttons while one is held
   const a = document.activeElement, key = a && a.dataset && a.dataset.act ? [a.dataset.act, a.dataset.id ?? ''] : null;
   const y = scrollY;
-  const SOON = { energy: ['Energy', 'The hub has no energy readings yet. This page will show the 16A plug once the hub reports it.'], ext: ['Smart Extension', 'The Smart Extension is not set up on the hub yet.'],
-    auto: ['Automation', 'Schedules need hub support that is not built yet. They will run on the hub, even when phones are off.'], editor: ['Automation', 'Schedules need hub support that is not built yet.'],
+  const SOON = { ext: ['Smart Extension', 'The Smart Extension is not set up on the hub yet.'],
+    
     access: ['Access', 'People and per-phone device rules need hub support that is not built yet.'], profile: ['Access', 'People and per-phone device rules need hub support that is not built yet.'], token: ['Access', 'People and per-phone device rules need hub support that is not built yet.'] };
-  const html = { home: homeHtml, remote: remoteHtml, room: roomHtml, energy: energyHtml, ext: extHtml, auto: autoHtml, editor: editorHtml, access: accessHtml, profile: profHtml, token: tokenHtml, first: firstHtml, setup: setupHtml };
+  const html = { home: homeHtml, remote: remoteHtml, room: roomHtml, energy: DEMO ? energyHtml : geyserHtml, geyser: geyserHtml, ext: extHtml, auto: autoHtml, editor: editorHtml, access: accessHtml, profile: profHtml, token: tokenHtml, first: firstHtml, setup: setupHtml, scenes: scenesHtml, scene: sceneHtml, roomsEdit: roomsHtml };
   $('#main').innerHTML = !DEMO && SOON[S.screen] ? soonHtml(...SOON[S.screen]) : html[S.screen]();
   if (key) { const el = [...document.querySelectorAll('#main [data-act]')].find(e => e.dataset.act === key[0] && (e.dataset.id ?? '') === key[1]); if (el) el.focus({ preventScroll: true }); }
   scrollTo(0, y);
@@ -810,7 +881,7 @@ function renderMain() {
 }
 const NAVS = [['home', 'house', 'Home'], ['energy', 'lightning', 'Energy'], ['auto', 'clock', 'Automation'], ['access', 'users', 'Access']];
 function renderNav() {
-  const cur = { remote: 'home', room: 'home', ext: 'home', editor: 'auto', profile: 'access', token: 'access' }[S.screen] || S.screen, cols = [1, 2, 4, 5];
+  const cur = { remote: 'home', room: 'home', ext: 'home', editor: 'auto', geyser: 'energy', profile: 'access', token: 'access', scenes: 'home', scene: 'home', roomsEdit: 'home' }[S.screen] || S.screen, cols = [1, 2, 4, 5];
   const navs = NAVS.filter(n => n[0] !== 'access' || S.owner);
   const lay = navs.length === 4 ? cols : [1, 2, 4];
   $('#nav').hidden = $('#mic').hidden = $('#notch').hidden = S.screen === 'first' || S.screen === 'setup';
@@ -965,7 +1036,7 @@ function closeDlg() { S.dlg = null; $('#dlgHost').innerHTML = ''; }
 
 /* ---------- click router ---------- */
 const A = {
-  go: id => { S.screen = id; renderMain(); scrollTo(0, 0); },
+  go: id => { S.screen = id; renderMain(); scrollTo(0, 0); if (id === 'geyser' || (id === 'energy' && !DEMO)) loadGeyser().then(renderMain); },
   openRoom: id => { S.room = id; S.tab = 'devices'; S.screen = 'room'; renderMain(); scrollTo(0, 0); },
   tab: id => { S.tab = id; renderMain(); },
   appLaunch: id => { tick(); mediaSend(S.remDev || 'airtel_box', 'app_' + id); say('Opening ' + (APPS[id] || id)); },
@@ -1008,7 +1079,7 @@ const A = {
   white: k => { const r = ROOMS.find(x => x.id === S.room); r.devs.forEach(id => { if (DEV[id].ok !== false && DEV[id].actions.includes('temp')) devTemp(id, +k); }); say(`White ${k} kelvin`); redraw(); },
   colour: (h, el) => { const id = S.sheet || ROOMS.find(x => x.id === S.room).devs.find(i => DEV[i].colour); devColour(id, +h, .9); say(`${DEV[id].name} set to ${el.dataset.name.toLowerCase()}`); redraw(); },
   scene: id => { const r = ROOMS.find(x => x.id === S.room), s = SCENES.find(x => x[0] === id); r.devs.forEach(d => { if (DEV[d].ok !== false) { devTemp(d, s[3]); devBri(d, s[4]); } }); S.scene[r.id] = id; say(`${s[1]} scene on`); redraw(); },
-  retryDev: async id => { S.retrying = true; say(`Checking ${DEV[id].name}`); renderMain(); await refresh(); S.retrying = false; if (DEV[id] && DEV[id].ok === false) say(`${DEV[id].name} is still not responding`); renderMain(); },
+  retryDev: async id => { S.retrying = true; say(`Checking ${DEV[id].name}`); renderMain(); await refresh(); S.retrying = false; if (DEV[id] && DEV[id].ok === false) say(`${DEV[id].name} is still offline`); renderMain(); },
   retryHub: async () => { if (NATIVE) await Hub.detect(); await refresh(); say(NET === 'unreachable' ? 'Still cannot reach the home hub' : 'Connected to the home hub'); M.refresh(); renderMain(); },
   outlet: i => {
     const [name, , prot] = OUT[i], on = S.outlets[i];
@@ -1288,21 +1359,22 @@ document.addEventListener('click', e => { if (e.target.closest('[data-stop]') &&
 /* ---------- automation, access, token entry ---------- */
 const field = id => document.getElementById(id);
 Object.assign(A, {
-  newSched: () => { S.edit = { i: -1, s: { name: 'New schedule', time: '18:30', days: EVERY.slice(), on: true, acts: [{ dev: 'bl', on: true }] } }; A.go('editor'); },
+  newSched: () => { S.edit = { i: -1, s: { name: 'New schedule', time: '18:30', days: EVERY.slice(), on: true, acts: [] } }; A.go('editor'); },
   editSched: i => { S.edit = { i: +i, s: structuredClone(S.sched[+i]) }; A.go('editor'); },
-  schedToggle: i => { const s = S.sched[+i]; s.on = !s.on; say(`${s.name} ${s.on ? 'active' : 'paused'}`); renderMain(); },
+  schedToggle: i => { const s = S.sched[+i]; s.on = !s.on; say(`${s.name} ${s.on ? 'active' : 'paused'}`); schedSave(s); renderMain(); },
   edDay: j => { S.edit.s.days[+j] = S.edit.s.days[+j] ? 0 : 1; renderMain(); },
   edAct: j => { const a = S.edit.s.acts[+j]; a.on = !a.on; renderMain(); },
   edRm: j => { const [a] = S.edit.s.acts.splice(+j, 1); say(`${DEV[a.dev].name} removed`); renderMain(); },
-  edAdd: () => { const id = Object.keys(DEV).find(k => !S.edit.s.acts.some(a => a.dev === k)); if (id) { S.edit.s.acts.push({ dev: id, on: true }); say(`${DEV[id].name} added`); renderMain(); } },
+  edAdd: fid => { const id = DEV[fid] && !S.edit.s.acts.some(a => a.dev === fid) ? fid : Object.keys(DEV).find(k => !S.edit.s.acts.some(a => a.dev === k)); if (id) { S.edit.s.acts.push({ dev: id, on: true }); say(`${DEV[id].name} added`); renderMain(); } },
   saveSched: () => {
     const s = S.edit.s, n = field('schName'), t = field('schTime');
     if (n && n.value.trim()) s.name = n.value.trim(); if (t && t.value) s.time = t.value;
-    if (!s.acts.length) { say('Add at least one action'); return; }
-    if (S.edit.i < 0) S.sched.push(s); else S.sched[S.edit.i] = s;
+    if (!s.acts.length && !s.scene) { say('Add at least one action'); return; }
+    s.id = s.id || Date.now().toString(36); if (S.edit.i < 0) S.sched.push(s); else S.sched[S.edit.i] = s;
+    schedSave(s);
     S.edit = null; say('Schedule saved'); A.go('auto');
   },
-  delSched: () => confirmDlg(`Delete ${S.edit.s.name}?`, 'This schedule will stop running on the home hub.', 'Delete', () => { S.sched.splice(S.edit.i, 1); S.edit = null; say('Schedule deleted'); A.go('auto'); }),
+  delSched: () => confirmDlg(`Delete ${S.edit.s.name}?`, 'This schedule will stop running on the home hub.', 'Delete', () => { schedDel(S.sched[S.edit.i]); S.sched.splice(S.edit.i, 1); S.edit = null; say('Schedule deleted'); A.go('auto'); }),
   openProf: i => { S.prof = +i; A.go('profile'); },
   accTick: id => { const p = S.profiles[S.prof]; if (p.devs[id]) { delete p.devs[id]; say(`${accName(id)} hidden from ${p.name}`); } else { p.devs[id] = 'c'; say(`${accName(id)} shared with ${p.name}`); } renderMain(); },
   accLvl: id => { const p = S.profiles[S.prof]; p.devs[id] = p.devs[id] === 'c' ? 'v' : 'c'; say(`${accName(id)} set to ${p.devs[id] === 'c' ? 'can control' : 'view only'}`); renderMain(); },
@@ -1352,6 +1424,178 @@ document.addEventListener('change', e => {
   if (e.target.id === 'schTime' && e.target.value) { S.edit.s.time = e.target.value; renderMain(); }
 });
 
+/* ---------- scenes and room layouts (update 13) ---------- */
+const SC_COLORS = [['blue', 'Blue', { r: 0, g: 84, b: 255 }], ['purple', 'Purple', { r: 138, g: 43, b: 226 }], ['green', 'Green', { r: 0, g: 200, b: 83 }], ['red', 'Red', { r: 255, g: 40, b: 40 }], ['orange', 'Orange', { r: 255, g: 120, b: 0 }]];
+const SC_WHITES = [['w2700', 'Warm white', 2700], ['w4000', 'Neutral', 4000], ['w5500', 'Cool white', 5500]];
+const ROOM_ICONS = ['bed', 'television', 'door', 'lightbulb', 'armchair', 'book-open', 'fork-knife', 'shower', 'car', 'tree'];
+const newId = p => p + Math.random().toString(36).slice(2, 8);
+const postJson = (path, body, headers) => Hub.req(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(headers || {}) }, body: JSON.stringify(body) });
+const tokH = () => (Hub.token ? { 'x-hub-token': Hub.token } : {});
+const scColName = c => { const f = SC_COLORS.find(x => x[2].r === c.r && x[2].g === c.g && x[2].b === c.b); return f ? f[1].toLowerCase() : 'custom colour'; };
+function sceneSummary(s) {
+  return s.acts.map(a => {
+    const n = DEV[a.dev] ? DEV[a.dev].name : a.dev;
+    if (!a.on) return n + ' off';
+    const p = [n + ' on'];
+    if (a.bri) p.push(a.bri + '%');
+    if (a.color) p.push(scColName(a.color)); else if (a.temp) p.push(a.temp + ' K');
+    if (a.min) p.push(a.min + ' min');
+    return p.join(' ');
+  }).join(', ');
+}
+function scenesSec() {
+  if (!HSCENES.length && !S.owner) return '';
+  return `<section class="stack g8"><div style="display:flex;align-items:center;justify-content:space-between"><h2 class="h2">Scenes</h2>${S.owner ? `<button class="press" data-act="go" data-id="scenes" style="min-height:44px;padding:0 4px;border:0;background:transparent;color:var(--ac);font-size:17px">Edit</button>` : ''}</div>
+  ${HSCENES.length ? `<div class="quick">${HSCENES.map(s => `<button class="qbtn press" data-act="sceneRun" data-id="${s.id}" aria-label="Run scene ${esc(s.name)}">${ic(s.icon || 'moon')}<span>${esc(s.name)}</span></button>`).join('')}</div>`
+    : `<button class="btn press" data-act="sceneNew" style="min-height:48px;background:var(--cd);color:var(--ac)">${ic('plus-circle', 'font-size:22px;margin-right:8px')}Add a scene</button>`}</section>`;
+}
+function scenesHtml() {
+  return `<div class="stack g24"><button class="back press" data-act="go" data-id="home">${ic('caret-left')}Home</button>
+  <header class="stack g4"><h1 class="h1">Scenes</h1><p class="cap">One tap sets several lights. Tap a scene to change it.</p></header>
+  <div class="list">${HSCENES.length ? HSCENES.map(s => `<div style="display:flex;align-items:center;gap:8px;min-height:64px;padding:8px 8px 8px 16px"><button class="press" data-act="sceneEdit" data-id="${s.id}" style="flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:transparent;text-align:left;min-height:48px;padding:0;color:inherit"><span class="circ" aria-hidden="true">${ic(s.icon || 'moon')}</span><span class="stack" style="min-width:0;gap:2px"><span class="hd ell" style="letter-spacing:0">${esc(s.name)}</span><span class="cap clamp2">${esc(sceneSummary(s))}</span></span></button><button class="chip press" data-act="sceneRun" data-id="${s.id}" aria-label="Run ${esc(s.name)}">${ic('play')}Run</button></div>`).join('') : `<p class="cap" style="padding:16px">No scenes yet.</p>`}</div>
+  <button class="btn press" data-act="sceneNew" style="min-height:48px;background:var(--cd);color:var(--ac)">${ic('plus-circle', 'font-size:22px;margin-right:8px')}Add scene</button></div>`;
+}
+function scRow(id) {
+  const d = DEV[id], m = S.sc.m[id] || (S.sc.m[id] = { m: 'keep' });
+  const seg = [['keep', 'No change'], ['on', 'On'], ['off', 'Off']];
+  let more = '';
+  if (m.m === 'on' && d.type === 'tuya') {
+    more = `<div style="display:flex;gap:8px;flex-wrap:wrap" role="group" aria-label="Run time">${[15, 30, 60].map(x => `<button class="chip press" aria-pressed="${(m.min || 20) === x || (x === 15 && ![15, 30, 60].includes(m.min || 20))}" data-act="scMin" data-id="${id}:${x}">${x} min</button>`).join('')}</div>`;
+  } else if (m.m === 'on') {
+    const cur = m.color ? 'c' + SC_COLORS.findIndex(x => x[2].r === m.color.r && x[2].g === m.color.g && x[2].b === m.color.b) : m.temp ? 'w' + m.temp : 'keep';
+    const sw = (key, label, css) => `<button class="chip press" aria-pressed="${cur === key}" data-act="scCol" data-id="${id}:${key}">${css ? `<span aria-hidden="true" style="width:16px;height:16px;border-radius:50%;background:${css};border:1px solid var(--fl)"></span>` : ''}${label}</button>`;
+    more = `<label class="stack g4" style="padding-top:4px"><span class="cap">Brightness <b id="scbv_${id}">${m.bri || 100}</b>%</span><input type="range" min="10" max="100" step="1" value="${m.bri || 100}" data-scb="${id}" aria-label="Brightness" style="width:100%"></label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap" role="group" aria-label="Colour">${sw('keep', 'Keep light')}${SC_WHITES.map(w => sw('w' + w[2], w[1], '')).join('')}${d.colour ? SC_COLORS.map((c, i) => sw('c' + i, c[1], `rgb(${c[2].r},${c[2].g},${c[2].b})`)).join('') : ''}</div>`;
+  }
+  return `<div class="card stack g8" style="padding:12px 16px"><span class="hd ell" style="letter-spacing:0">${esc(d.name)}</span>
+  <div style="display:flex;gap:8px;flex-wrap:wrap" role="group" aria-label="${esc(d.name)}">${seg.map(([k, l]) => `<button class="chip press" aria-pressed="${m.m === k}" data-act="scMode" data-id="${id}:${k}">${l}</button>`).join('')}</div>${more}</div>`;
+}
+function sceneHtml() {
+  const sc = S.sc; if (!sc) { S.screen = 'scenes'; return scenesHtml(); }
+  const ids = Object.keys(DEV);
+  return `<div class="stack g24"><button class="back press" data-act="go" data-id="scenes">${ic('caret-left')}Scenes</button>
+  <header class="stack g4"><h1 class="h1">${sc.isNew ? 'New scene' : 'Edit scene'}</h1></header>
+  <label class="stack g8"><span class="cap">Name</span><input class="field" id="scName" value="${esc(sc.name)}" maxlength="40" autocomplete="off" style="background:var(--cd);border-color:var(--fl)"></label>
+  <div class="stack g8"><span class="cap">What it does</span>${ids.map(scRow).join('')}</div>
+  <button class="btn pri press" data-act="sceneSave" style="min-height:48px">Save scene</button>
+  ${sc.isNew ? '' : `<button class="btn press" data-act="sceneDel" style="min-height:48px;background:var(--cd);color:var(--dg);font-weight:400">Delete scene</button>`}</div>`;
+}
+function roomsHtml() {
+  const L = S.lay; if (!L) { S.screen = 'home'; return homeHtml(); }
+  const lights = Object.keys(DEV).filter(id => DEV[id].type !== 'tuya');
+  const where = id => (L.rooms.find(r => r.devs.includes(id)) || {}).id || '';
+  const who = ME && ME.id ? `Saved on the hub for ${esc(ME.name || 'you')}.` : 'Saved on this phone only. With a token it is kept on the hub for you.';
+  const fld = 'background:var(--cd);border-color:var(--fl)';
+  return `<div class="stack g24"><button class="back press" data-act="go" data-id="home">${ic('caret-left')}Home</button>
+  <header class="stack g4"><h1 class="h1">Rooms</h1><p class="cap">${who} Everyone else keeps the default rooms, or their own.</p></header>
+  <div class="stack g8"><span class="cap">Rooms</span><div class="list">${L.rooms.map(r => `<div class="stack g8" style="padding:12px 8px 12px 16px"><div style="display:flex;align-items:center;gap:8px"><span class="circ" aria-hidden="true">${ic(r.icon)}</span><input class="field" data-lyname="${r.id}" value="${esc(r.name)}" maxlength="24" aria-label="Room name" autocomplete="off" style="flex:1;min-width:0;${fld}"><button class="press" data-act="lyDel" data-id="${r.id}" aria-label="Delete ${esc(r.name)}" style="flex:none;min-width:44px;min-height:44px;border:0;background:transparent;color:var(--dg);font-size:22px">${ic('trash')}</button></div><div style="display:flex;gap:6px;flex-wrap:wrap" role="group" aria-label="Icon for ${esc(r.name)}">${ROOM_ICONS.map(i => `<button class="chip press" aria-pressed="${i === r.icon}" aria-label="${i}" data-act="lyIcon" data-id="${r.id}:${i}" style="min-width:44px;justify-content:center;padding:0 10px">${ic(i)}</button>`).join('')}</div></div>`).join('')}</div>
+  <div style="display:flex;gap:8px"><input class="field" id="lyNew" placeholder="New room name" maxlength="24" autocomplete="off" style="flex:1;min-width:0;${fld}"><button class="btn press" data-act="lyAdd" style="min-height:44px;background:var(--cd);color:var(--ac)">Add room</button></div></div>
+  <div class="stack g8"><span class="cap">Which room each light is in</span><div class="list">${lights.map(id => `<label style="display:flex;align-items:center;gap:12px;min-height:56px;padding:0 16px"><span class="ell" style="flex:1;min-width:0">${esc(DEV[id].name)}</span><select class="field" data-lydev="${id}" aria-label="Room for ${esc(DEV[id].name)}" style="width:auto;${fld}">${L.rooms.map(r => `<option value="${r.id}"${where(id) === r.id ? ' selected' : ''}>${esc(r.name)}</option>`).join('')}<option value=""${where(id) === '' ? ' selected' : ''}>Other</option></select></label>`).join('')}</div></div>
+  <button class="btn pri press" data-act="laySave" style="min-height:48px">Save rooms</button>
+  <button class="btn press" data-act="layReset" style="min-height:48px;background:var(--cd);color:var(--dg);font-weight:400">Use the default rooms</button></div>`;
+}
+Object.assign(A, {
+  sceneNew: () => { S.sc = { id: newId('s'), name: '', icon: 'moon', isNew: true, m: {} }; S.screen = 'scene'; renderMain(); scrollTo(0, 0); },
+  sceneEdit: id => {
+    const s = HSCENES.find(x => x.id === id); if (!s) return;
+    const m = {}; for (const a of s.acts) m[a.dev] = a.on ? { m: 'on', bri: a.bri, color: a.color || null, temp: a.temp || null, min: a.min } : { m: 'off' };
+    S.sc = { id: s.id, name: s.name, icon: s.icon || 'moon', isNew: false, m }; S.screen = 'scene'; renderMain(); scrollTo(0, 0);
+  },
+  scMode: v => {
+    const [id, k] = v.split(':'), m = S.sc.m[id] = S.sc.m[id] || {};
+    m.m = k;
+    if (k === 'on' && DEV[id].type !== 'tuya' && !m.bri) m.bri = DEV[id].b || 100;
+    if (k === 'on' && DEV[id].type === 'tuya' && !m.min) m.min = 15; // the chips show 15 min as chosen, so save 15 (the hub would otherwise use 20)
+    renderMain();
+  },
+  scCol: v => {
+    const [id, k] = v.split(':'), m = S.sc.m[id];
+    m.color = null; m.temp = null;
+    if (k[0] === 'c') m.color = SC_COLORS[+k.slice(1)][2]; else if (k[0] === 'w') m.temp = +k.slice(1);
+    renderMain();
+  },
+  scMin: v => { const [id, x] = v.split(':'); S.sc.m[id].min = +x; renderMain(); },
+  sceneSave: () => {
+    const sc = S.sc, acts = [], name = (sc.name || '').trim();
+    for (const [id, m] of Object.entries(sc.m)) {
+      if (!DEV[id] || m.m === 'keep' || !m.m) continue;
+      if (m.m === 'off') acts.push({ dev: id, on: false });
+      else if (DEV[id].type === 'tuya') acts.push({ dev: id, on: true, min: m.min || 20 });
+      else acts.push({ dev: id, on: true, bri: m.bri || 100, ...(m.color ? { color: m.color } : m.temp ? { temp: m.temp } : {}) });
+    }
+    if (!name) { toast('Give the scene a name'); return; }
+    if (!acts.length) { toast('Pick at least one light'); return; }
+    const body = { id: sc.id, name, icon: sc.icon || 'moon', acts };
+    const done = () => { const i = HSCENES.findIndex(x => x.id === body.id); if (i >= 0) HSCENES[i] = body; else HSCENES.push(body); toast('Scene saved'); S.sc = null; A.go('scenes'); };
+    if (DEMO) { done(); return; }
+    postJson('/scene', body).then(done).catch(e => { toast('Could not save the scene: ' + (e.status ? 'the hub answered ' + e.status : 'no answer from the hub')); hubError(e); });
+  },
+  sceneDel: () => {
+    const sc = S.sc; if (!sc) return;
+    confirmDlg(`Delete ${sc.name || 'this scene'}?`, 'The scene is removed from the hub. Schedules that use it will do nothing.', 'Delete', () => {
+      const done = () => { HSCENES = HSCENES.filter(x => x.id !== sc.id); S.sc = null; toast('Scene deleted'); A.go('scenes'); };
+      if (DEMO) { done(); return; }
+      postJson('/scene/delete', { id: sc.id }).then(done).catch(() => toast('Could not delete the scene on the hub'));
+    });
+  },
+  sceneRun: async id => {
+    const s = HSCENES.find(x => x.id === id); if (!s) return;
+    for (const a of s.acts) { // show the result at once; the hub does the real work
+      const d = DEV[a.dev]; if (!d) continue;
+      d.on = !!a.on; pending[a.dev] = Date.now();
+      if (a.on) { if (a.bri) d.b = a.bri; if (a.color) Object.assign(d, rgbToHs(a.color.r, a.color.g, a.color.b), { col: true }); else if (a.temp) { d.k = a.temp; d.col = false; } if (a.min) d.offMin = a.min; } else d.offMin = null;
+    }
+    say(s.name); redraw();
+    if (DEMO) { s.acts.forEach(a => delete pending[a.dev]); return; }
+    try {
+      const r = await postJson('/scene/run', { id });
+      const bad = (r.results || []).filter(x => !x.ok && !(DEV[x.dev] && DEV[x.dev].ok === false && s.acts.some(a => a.dev === x.dev && !a.on))); // a light already off at the wall counts as done
+      toast(bad.length ? `${s.name}: could not reach ${bad.map(x => (DEV[x.dev] ? DEV[x.dev].name : x.dev)).join(', ')}` : `${s.name} done`);
+    } catch (e) { toast(`Could not run ${s.name}: ` + (e.status ? 'the hub answered ' + e.status : 'no answer from the hub')); hubError(e); }
+    finally { s.acts.forEach(a => delete pending[a.dev]); refreshSoon(); }
+  },
+  roomsEdit: () => {
+    const base = LAYOUT || ROOM_DEFS;
+    S.lay = { rooms: base.map(r => ({ id: r.id, name: r.name, icon: r.icon || 'lightbulb', devs: r.devs.filter(id => DEV[id] && DEV[id].type !== 'tuya') })) };
+    S.screen = 'roomsEdit'; renderMain(); scrollTo(0, 0);
+  },
+  lyAdd: () => {
+    const el = $('#lyNew'), name = ((el && el.value) || '').trim();
+    if (!name) { toast('Type a room name first'); return; }
+    if (S.lay.rooms.length >= 12) { toast('That is enough rooms'); return; }
+    S.lay.rooms.push({ id: newId('r'), name, icon: 'lightbulb', devs: [] }); renderMain();
+  },
+  lyIcon: v => { const [id, i] = v.split(':'), r = S.lay.rooms.find(x => x.id === id); if (r) { r.icon = i; renderMain(); } },
+  lyDel: id => { S.lay.rooms = S.lay.rooms.filter(r => r.id !== id); renderMain(); },
+  laySave: async () => {
+    const rooms = S.lay.rooms.map(r => ({ ...r, name: (r.name || '').trim() || 'Room' }));
+    let where = 'this phone';
+    if (!DEMO && Hub.token) {
+      try { await postJson('/layout', { rooms }, tokH()); where = 'the hub'; }
+      catch (e) { if (!(e.status === 401)) { toast('Could not save the rooms: ' + (e.status ? 'the hub answered ' + e.status : 'no answer from the hub')); hubError(e); return; } }
+    }
+    if (where === 'this phone') await Store.set('jojoLayout', JSON.stringify(rooms));
+    LAYOUT = rooms; S.lay = null; Hub._tl = 0; rebuildRooms();
+    toast(`Rooms saved on ${where}`); A.go('home');
+  },
+  layReset: async () => {
+    if (!DEMO && Hub.token) { try { await postJson('/layout', { reset: true }, tokH()); } catch (e) { if (e.status !== 401) { toast('Could not reset the rooms'); return; } } }
+    await Store.set('jojoLayout', '');
+    LAYOUT = null; S.lay = null; Hub._tl = 0; rebuildRooms(); toast('Default rooms restored'); A.go('home');
+  }
+});
+document.addEventListener('input', e => {
+  const t = e.target; if (!t || !t.dataset) return;
+  if (t.id === 'scName' && S.sc) S.sc.name = t.value;
+  if (t.dataset.scb && S.sc && S.sc.m[t.dataset.scb]) { S.sc.m[t.dataset.scb].bri = +t.value; const o = $('#scbv_' + t.dataset.scb); if (o) o.textContent = t.value; }
+  if (t.dataset.lyname && S.lay) { const r = S.lay.rooms.find(x => x.id === t.dataset.lyname); if (r) r.name = t.value; }
+});
+document.addEventListener('change', e => {
+  const t = e.target; if (!t || !t.dataset || !S.lay) return;
+  if (t.dataset.lydev) { S.lay.rooms.forEach(r => { r.devs = r.devs.filter(d => d !== t.dataset.lydev); }); const r = S.lay.rooms.find(x => x.id === t.value); if (r) r.devs.push(t.dataset.lydev); }
+});
+if (DEMO) HSCENES = [{ id: 'goodnight', name: 'Good night', icon: 'moon', acts: [{ dev: 'center_bulb', on: true, bri: 10, color: { r: 0, g: 84, b: 255 } }, { dev: 'living_room_light', on: false }, { dev: 'bedroom_light', on: false }] }];
+
 /* ---------- boot ---------- */
 const SETUP = { first: 1, setup: 1 }; // screens shown without the tab bar and mic
 (async function boot() {
@@ -1376,7 +1620,7 @@ function nativeEvents() {
   App.addListener('backButton', () => {
     if (S.dlg) closeDlg(); else if (M.perm) M.closePerm(); else if (M.jojo) A.jojoClose(); else if (S.sheet) closeSheet();
     else if (S.screen === 'setup' && (Hub.home || Hub.remote)) A.go('home');
-    else if (S.screen !== 'home' && S.screen !== 'setup') A.go({ editor: 'auto', profile: 'access', token: 'access' }[S.screen] || 'home');
+    else if (S.screen !== 'home' && S.screen !== 'setup') A.go({ editor: 'auto', profile: 'access', token: 'access', scene: 'scenes' }[S.screen] || 'home');
     else App.exitApp();
   });
 }
